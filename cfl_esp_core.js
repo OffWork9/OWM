@@ -1,7 +1,7 @@
 'use strict';
 
 /*
- * cfl_esp_core.js — CrossFire Legends 1.0.21.107 (com.vnggames.cfl.crossfirelegends), arm64, Frida.
+ * cfl_esp_core.js — CrossFire Legends 1.0.21.108 (com.vnggames.cfl.crossfirelegends), arm64, Frida.
  * Exact 1:1 port of OWMGLSurfaceView_CFL/jni/Features/DrawEsp.h + Hooks.h using verified RVAs & offsets
  * from dump_cfl_1.0.21.100.cs + libil2cpp.so disassembly:
  *
@@ -143,15 +143,21 @@
     } catch (e) { return null; }
   }
 
+  let lastTfErr = 61;
   function callTfPos(tfPtr) {
     try {
       state.buf.writeFloat(0); state.buf.add(4).writeFloat(0); state.buf.add(8).writeFloat(0);
       state.fn.tfPos(addr(R.tfPosInternal), tfPtr, state.buf);
       const x = state.buf.readFloat(), y = state.buf.add(4).readFloat(), z = state.buf.add(8).readFloat();
-      if (!isFinite(x) || !isFinite(y) || !isFinite(z)) return null;
-      if (Math.abs(x) > 1e6 || Math.abs(y) > 1e6 || Math.abs(z) > 1e6) return null;
+      if (!isFinite(x) || !isFinite(y) || !isFinite(z) || Math.abs(x) > 1e6 || Math.abs(y) > 1e6 || Math.abs(z) > 1e6) {
+        lastTfErr = 63;
+        return null;
+      }
       return [x, y, z];
-    } catch (e) { return null; }
+    } catch (e) {
+      lastTfErr = 62;
+      return null;
+    }
   }
 
   function callW2S(camPtr, pos) {
@@ -226,6 +232,7 @@
   }
 
   function getPawnPosition(pawn) {
+    lastTfErr = 61;
     let tf = rdPtr(pawn, OFF.pawnTf);
     if (tf && rdPtr(tf, OFF.cachedPtr)) {
       const p = callTfPos(tf);
@@ -418,7 +425,7 @@
         const maxHp = rdS32(info, OFF.infoMaxHp) || 100;
 
         const rootPos = getPawnPosition(pawn);
-        if (!rootPos) { if (maxFail < 6) maxFail = 6; continue; }
+        if (!rootPos) { if (maxFail < lastTfErr) maxFail = lastTfErr; continue; }
 
         let dist = 0;
         if (localPos) {

@@ -1,7 +1,7 @@
 'use strict';
 
 /*
- * cfl_esp_core.js — CrossFire Legends 1.0.21.108 (com.vnggames.cfl.crossfirelegends), arm64, Frida.
+ * cfl_esp_core.js — CrossFire Legends 1.0.21.109 (com.vnggames.cfl.crossfirelegends), arm64, Frida.
  * Exact 1:1 port of OWMGLSurfaceView_CFL/jni/Features/DrawEsp.h + Hooks.h using verified RVAs & offsets
  * from dump_cfl_1.0.21.100.cs + libil2cpp.so disassembly:
  *
@@ -58,6 +58,7 @@
     arrData:       0x20,
     pawnTf:        0x18,   // Actor.m_CachedTransform (verified from 0x08913BC8: ldr x20, [x19, #0x18])
     pawnUpperTf:   0x190,  // Pawn.m_CachedUpperBodyTransform (verified from 0x045528F4: ldr x0, [x0, #0x190])
+    pawnCamSockTf: 0x1A0,  // Pawn.m_WorldCameraSocketTransform (verified from 0x045528FC: ldr x0, [x0, #0x1A0])
     pawnAlive:     0x3F8,
     pawnInfo:      0x418,
     infoNick:      0x70,
@@ -173,10 +174,16 @@
     } catch (e) { return null; }
   }
 
+  const MIN_PTR = ptr('0x10000000');
+  const PTR_MASK = ptr('0xffffffffffff');
+  function isValidPtr(q) {
+    return q && !q.isNull() && q.and(PTR_MASK).compare(MIN_PTR) >= 0;
+  }
+
   function rdPtr(p, off) {
     try {
       const q = p.add(off).readPointer();
-      return (q && !q.isNull()) ? q : null;
+      return isValidPtr(q) ? q : null;
     } catch (e) { return null; }
   }
 
@@ -243,8 +250,13 @@
       const p = callTfPos(tf);
       if (p) return [p[0], p[1] - 1.0, p[2]];
     }
-    tf = callP(R.headBoneTf, pawn);
+    tf = rdPtr(pawn, OFF.pawnCamSockTf);
     if (tf && rdPtr(tf, OFF.cachedPtr)) {
+      const p = callTfPos(tf);
+      if (p) return [p[0], p[1] - 1.4, p[2]];
+    }
+    tf = callP(R.headBoneTf, pawn);
+    if (isValidPtr(tf) && rdPtr(tf, OFF.cachedPtr)) {
       const p = callTfPos(tf);
       if (p) return [p[0], p[1] - 1.5, p[2]];
     }

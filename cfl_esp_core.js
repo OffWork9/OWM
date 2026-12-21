@@ -1,7 +1,7 @@
 'use strict';
 
 /*
- * cfl_esp_core.js — CrossFire Legends 1.0.21.106 (com.vnggames.cfl.crossfirelegends), arm64, Frida.
+ * cfl_esp_core.js — CrossFire Legends 1.0.21.107 (com.vnggames.cfl.crossfirelegends), arm64, Frida.
  * Exact 1:1 port of OWMGLSurfaceView_CFL/jni/Features/DrawEsp.h + Hooks.h using verified RVAs & offsets
  * from dump_cfl_1.0.21.100.cs + libil2cpp.so disassembly:
  *
@@ -34,7 +34,7 @@
     headBoneTf:    0x0456CA44, // WNEngine.Pawn.get_HeadBoneTransform() [PLAIN]
     infoHealth:    0x06871C34, // WNEngine.PlayerInfo.get_Health()
     compTf:        0x092AF4A4, // UnityEngine.Component.get_transform()
-    tfPos:         0x08FA1E90, // UnityEngine.Transform.get_position()
+    tfPosInternal: 0x08FA1EC0, // UnityEngine.Transform.INTERNAL_get_position(tf, out_v3*) [PLAIN, 2 ptrs, no HFA]
     worldCamFn:    0x06857B98, // WNEngine.PlayerCamera.GetWorldCamera()
     curCam:        0x06857450, // WNEngine.PlayerCamera.get_CurCamera()
     camLateUpdate: 0x068596E0, // WNEngine.PlayerCamera.LateUpdate()
@@ -42,7 +42,7 @@
 
     // Decrypted in RAM by libil2cpp.so runtime loader (checked dynamically before calling)
     camMain:       0x092A48D0, // UnityEngine.Camera.get_main()
-    camW2S:        0x092A4224, // UnityEngine.Camera.WorldToScreenPoint(Vector3)
+    camW2SInt:     0x092A4264, // UnityEngine.Camera.INTERNAL_CALL_WorldToScreenPoint(cam, cam, in_v3*, out_v3*) [4 ptrs, no HFA]
     screenW:       0x093F41E0, // UnityEngine.Screen.get_width()
     screenH:       0x093F423C, // UnityEngine.Screen.get_height()
     pawnPos:       0x04552FB8, // WNEngine.Pawn.get_Position()
@@ -71,8 +71,8 @@
     '__attribute__((visibility("default"))) void* p_call(void* fn, void* a) { return ((void*(*)(void*))fn)(a); }',
     '__attribute__((visibility("default"))) float f_call(void* fn, void* a) { return ((float(*)(void*))fn)(a); }',
     '__attribute__((visibility("default"))) int i_call(void* fn, void* a) { return ((int(*)(void*))fn)(a); }',
-    '__attribute__((visibility("default"))) void v3_get(void* fn, void* a, float* o) { V3 v = ((V3(*)(void*))fn)(a); o[0]=v.x; o[1]=v.y; o[2]=v.z; }',
-    '__attribute__((visibility("default"))) void w2s_call(void* fn, void* cam, float x, float y, float z, float* o) { V3 in={x,y,z}; V3 v = ((V3(*)(void*, V3, void*))fn)(cam, in, (void*)0); o[0]=v.x; o[1]=v.y; o[2]=v.z; }'
+    '__attribute__((visibility("default"))) void tf_pos_int(void* fn, void* tf, float* o) { ((void(*)(void*, float*))fn)(tf, o); }',
+    '__attribute__((visibility("default"))) void w2s_int(void* fn, void* cam, float* in_v, float* out_v) { ((void(*)(void*, void*, float*, float*))fn)(cam, cam, in_v, out_v); }'
   ].join('\n');
 
   const CFG = { W: 2400, H: 1080, scanIntervalMs: 16, maxDist: 450, maxBoxes: 40, staleTicks: 180 };
@@ -98,11 +98,11 @@
       const cm = new CModule(C_SRC);
       state.buf = Memory.alloc(64);
       state.fn = {
-        p:   new NativeFunction(cm.p_call,   'pointer', ['pointer', 'pointer']),
-        f:   new NativeFunction(cm.f_call,   'float',   ['pointer', 'pointer']),
-        i:   new NativeFunction(cm.i_call,   'int',     ['pointer', 'pointer']),
-        v3:  new NativeFunction(cm.v3_get,   'void',    ['pointer', 'pointer', 'pointer']),
-        w2s: new NativeFunction(cm.w2s_call, 'void',    ['pointer', 'pointer', 'float', 'float', 'float', 'pointer'])
+        p:      new NativeFunction(cm.p_call,     'pointer', ['pointer', 'pointer']),
+        f:      new NativeFunction(cm.f_call,     'float',   ['pointer', 'pointer']),
+        i:      new NativeFunction(cm.i_call,     'int',     ['pointer', 'pointer']),
+        tfPos:  new NativeFunction(cm.tf_pos_int, 'void',    ['pointer', 'pointer', 'pointer']),
+        w2sInt: new NativeFunction(cm.w2s_int,    'void',    ['pointer', 'pointer', 'pointer', 'pointer'])
       };
       return true;
     } catch (e) { return false; }
@@ -143,9 +143,10 @@
     } catch (e) { return null; }
   }
 
-  function callV3(rva, p) {
+  function callTfPos(tfPtr) {
     try {
-      state.fn.v3(addr(rva), p, state.buf);
+      state.buf.writeFloat(0); state.buf.add(4).writeFloat(0); state.buf.add(8).writeFloat(0);
+      state.fn.tfPos(addr(R.tfPosInternal), tfPtr, state.buf);
       const x = state.buf.readFloat(), y = state.buf.add(4).readFloat(), z = state.buf.add(8).readFloat();
       if (!isFinite(x) || !isFinite(y) || !isFinite(z)) return null;
       if (Math.abs(x) > 1e6 || Math.abs(y) > 1e6 || Math.abs(z) > 1e6) return null;
@@ -155,8 +156,12 @@
 
   function callW2S(camPtr, pos) {
     try {
-      state.fn.w2s(addr(R.camW2S), camPtr, pos[0], pos[1], pos[2], state.buf);
-      const x = state.buf.readFloat(), y = state.buf.add(4).readFloat(), z = state.buf.add(8).readFloat();
+      const inBuf = state.buf;
+      const outBuf = state.buf.add(16);
+      inBuf.writeFloat(pos[0]); inBuf.add(4).writeFloat(pos[1]); inBuf.add(8).writeFloat(pos[2]);
+      outBuf.writeFloat(0); outBuf.add(4).writeFloat(0); outBuf.add(8).writeFloat(0);
+      state.fn.w2sInt(addr(R.camW2SInt), camPtr, inBuf, outBuf);
+      const x = outBuf.readFloat(), y = outBuf.add(4).readFloat(), z = outBuf.add(8).readFloat();
       if (!isFinite(x) || !isFinite(y) || !isFinite(z)) return null;
       return [x, y, z];
     } catch (e) { return null; }
@@ -223,22 +228,18 @@
   function getPawnPosition(pawn) {
     let tf = rdPtr(pawn, OFF.pawnTf);
     if (tf && rdPtr(tf, OFF.cachedPtr)) {
-      const p = callV3(R.tfPos, tf);
+      const p = callTfPos(tf);
       if (p) return p;
     }
     tf = rdPtr(pawn, OFF.pawnUpperTf);
     if (tf && rdPtr(tf, OFF.cachedPtr)) {
-      const p = callV3(R.tfPos, tf);
+      const p = callTfPos(tf);
       if (p) return [p[0], p[1] - 1.0, p[2]];
     }
     tf = callP(R.headBoneTf, pawn);
     if (tf && rdPtr(tf, OFF.cachedPtr)) {
-      const p = callV3(R.tfPos, tf);
+      const p = callTfPos(tf);
       if (p) return [p[0], p[1] - 1.5, p[2]];
-    }
-    if (isDecrypted(R.pawnPos)) {
-      const p = callV3(R.pawnPos, pawn);
-      if (p) return p;
     }
     return null;
   }
@@ -345,7 +346,7 @@
         state.bridge.begin(0, 0);
         state.bridge.commit();
         const camInfo0 = getActiveCamera();
-        const w2sOk0 = isDecrypted(R.camW2S);
+        const w2sOk0 = isDecrypted(R.camW2SInt);
         state.bridge.diag(state.ticks, 0, camInfo0 ? (w2sOk0 ? camInfo0.src : -camInfo0.src) : 0, 0);
         return;
       }
@@ -366,7 +367,7 @@
 
       // 3. Active Camera + W2S readiness
       const camInfo = getActiveCamera();
-      const w2sOk = isDecrypted(R.camW2S);
+      const w2sOk = isDecrypted(R.camW2SInt);
       if (!camInfo || !w2sOk) {
         state.bridge.begin(0, 0);
         state.bridge.commit();
@@ -379,7 +380,6 @@
       const gameH = (isDecrypted(R.screenH) ? callI(R.screenH, null) : 0) || CFG.H;
       const scaleX = (gameW > 0) ? (CFG.W / gameW) : 1.0;
       const scaleY = (gameH > 0) ? (CFG.H / gameH) : 1.0;
-      const hasHeadFn = isDecrypted(R.pawnHeadPos);
 
       // Detect FFA mode (if < 2 distinct camps among alive pawns)
       let campMask = 0, distinctCamps = 0;
@@ -427,10 +427,7 @@
           if (dist < 0.5 || dist > CFG.maxDist) { if (maxFail < 7) maxFail = 7; continue; }
         }
 
-        let headPos = hasHeadFn ? callV3(R.pawnHeadPos, pawn) : null;
-        if (!headPos || Math.abs(headPos[1] - rootPos[1]) > 3.5) {
-          headPos = [rootPos[0], rootPos[1] + 1.65, rootPos[2]];
-        }
+        const headPos = [rootPos[0], rootPos[1] + 1.65, rootPos[2]];
 
         const headWS = callW2S(camPtr, headPos);
         const rootWS = callW2S(camPtr, rootPos);

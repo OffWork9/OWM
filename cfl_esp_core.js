@@ -1,7 +1,7 @@
 'use strict';
 
 /*
- * cfl_esp_core.js — CrossFire Legends 1.0.21.100 (com.vnggames.cfl.crossfirelegends), arm64, Frida.
+ * cfl_esp_core.js — CrossFire Legends 1.0.21.101 (com.vnggames.cfl.crossfirelegends), arm64, Frida.
  * Exact 1:1 port of OWMGLSurfaceView_CFL/jni/Features/DrawEsp.h + Hooks.h using verified RVAs & offsets
  * from dump_cfl_1.0.21.100.cs + libil2cpp.so disassembly:
  *

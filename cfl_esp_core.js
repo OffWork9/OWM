@@ -1,7 +1,7 @@
 'use strict';
 
 /*
- * cfl_esp_core.js — CrossFire Legends 1.0.21.110 (com.vnggames.cfl.crossfirelegends), arm64, Frida.
+ * cfl_esp_core.js — CrossFire Legends 1.0.21.111 (com.vnggames.cfl.crossfirelegends), arm64, Frida.
  * Exact 1:1 port of OWMGLSurfaceView_CFL/jni/Features/DrawEsp.h + Hooks.h using verified RVAs & offsets
  * from dump_cfl_1.0.21.100.cs + libil2cpp.so disassembly:
  *
@@ -67,8 +67,10 @@
     infoMaxHp:     0x148
   };
 
-  const CFG = { W: 2400, H: 1080, scanIntervalMs: 16, maxDist: 450, maxBoxes: 40, staleTicks: 180 };
+  const CFG = { W: 2400, H: 1080, scanIntervalMs: 25, maxDist: 450, maxBoxes: 40, staleTicks: 180 };
   const registry = new Map();
+  const nickCache = new Map();
+  const headTfCache = new Map();
   const state = {
     base: null,
     ready: false,
@@ -434,21 +436,53 @@
           if (dist < 0.5 || dist > CFG.maxDist) { if (maxFail < 7) maxFail = 7; continue; }
         }
 
-        const headPos = [rootPos[0], rootPos[1] + 1.65, rootPos[2]];
+        let headPos = null;
+        const pKey = pawn.toString();
+        let htf = headTfCache.get(pKey);
+        if (htf === undefined) {
+          htf = callP(R.headBoneTf, pawn);
+          if (headTfCache.size > 64) headTfCache.clear();
+          headTfCache.set(pKey, isValidPtr(htf) ? htf : null);
+        }
+        if (htf && rdPtr(htf, OFF.cachedPtr)) {
+          const hb = callTfPos(htf);
+          if (hb) {
+            const dyH = hb[1] - rootPos[1];
+            if (dyH > 0.45 && dyH < 2.2) {
+              headPos = [hb[0], hb[1] + 0.14, hb[2]];
+            }
+          }
+        }
+        if (!headPos) {
+          headPos = [rootPos[0], rootPos[1] + 1.45, rootPos[2]];
+        }
 
         const headWS = callW2S(camPtr, headPos);
         const rootWS = callW2S(camPtr, rootPos);
         if (!headWS || !rootWS) { if (maxFail < 8) maxFail = 8; continue; }
         if (headWS[2] <= 0.05 || rootWS[2] <= 0.05) { if (maxFail < 9) maxFail = 9; continue; }
 
-        const headX = headWS[0] * scaleX;
-        const headY = CFG.H - (headWS[1] * scaleY);
+        let headX = headWS[0] * scaleX;
+        let headY = CFG.H - (headWS[1] * scaleY);
         const rootX = rootWS[0] * scaleX;
         const rootY = CFG.H - (rootWS[1] * scaleY);
 
+        // Keep close-range box height proportional (avoid oversized box when enemy is < 3m)
+        const rawH = Math.abs(rootY - headY);
+        const maxH = CFG.H * 0.72;
+        if (rawH > maxH) {
+          headY = rootY - maxH;
+        }
+
         const bot = isBotInfo(info);
         if (bot) totalBots++; else totalPlayers++;
-        const nick = readStr(rdPtr(info, OFF.infoNick));
+        const iKey = info.toString();
+        let nick = nickCache.get(iKey);
+        if (nick === undefined) {
+          nick = readStr(rdPtr(info, OFF.infoNick));
+          if (nickCache.size > 128) nickCache.clear();
+          nickCache.set(iKey, nick);
+        }
 
         items.push({
           headX: headX, headY: headY,
@@ -493,13 +527,20 @@
       });
     } catch (e) {}
 
-    // Ultra-lightweight PLAIN Pawn.Tick collector (zero syscalls/reads in onEnter)
+    // Ultra-lightweight PLAIN Pawn.Tick collector (sampled 1/8 frames, zero per-tick object churn)
     try {
       Interceptor.attach(addr(R.pawnTick), {
         onEnter: function (args) {
+          if ((state.ticks & 7) !== 0) return;
           const p = args[0];
           if (!p || p.isNull()) return;
-          registry.set(p.toString(), { ptr: p, seen: state.ticks });
+          const k = p.toString();
+          const e = registry.get(k);
+          if (e) {
+            e.seen = state.ticks;
+          } else {
+            registry.set(k, { ptr: p, seen: state.ticks });
+          }
         }
       });
     } catch (e) {}

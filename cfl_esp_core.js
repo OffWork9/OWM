@@ -1,7 +1,7 @@
 'use strict';
 
 /*
- * cfl_esp_core.js — CrossFire Legends 1.0.21.100 (com.vnggames.cfl.crossfirelegends), arm64, Frida.
+ * cfl_esp_core.js — CrossFire Legends 1.0.21.100 (com.vnggames.cfl.crossfirelegends), arm64, Frida.123
  * Online hot-reloadable (upload to https://owmkey.click/lib/cfl_esp_core.js — no APK reinstall needed!).
  *
  * Multi-source camera acquisition (reports cam=1..6 in LGL header diag):

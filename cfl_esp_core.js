@@ -1,7 +1,7 @@
 'use strict';
 
 /*
- * cfl_esp_core.js — CrossFire Legends 1.0.21.103 (com.vnggames.cfl.crossfirelegends), arm64, Frida.
+ * cfl_esp_core.js — CrossFire Legends 1.0.21.104 (com.vnggames.cfl.crossfirelegends), arm64, Frida.
  * Exact 1:1 port of OWMGLSurfaceView_CFL/jni/Features/DrawEsp.h + Hooks.h using verified RVAs & offsets
  * from dump_cfl_1.0.21.100.cs + libil2cpp.so disassembly:
  *
@@ -68,7 +68,7 @@
     '__attribute__((visibility("default"))) float f_call(void* fn, void* a) { return ((float(*)(void*))fn)(a); }',
     '__attribute__((visibility("default"))) int i_call(void* fn, void* a) { return ((int(*)(void*))fn)(a); }',
     '__attribute__((visibility("default"))) void v3_get(void* fn, void* a, float* o) { V3 v = ((V3(*)(void*))fn)(a); o[0]=v.x; o[1]=v.y; o[2]=v.z; }',
-    '__attribute__((visibility("default"))) void w2s_call(void* fn, void* cam, float x, float y, float z, float* o) { V3 in={x,y,z}; V3 v = ((V3(*)(void*, V3))fn)(cam, in); o[0]=v.x; o[1]=v.y; o[2]=v.z; }'
+    '__attribute__((visibility("default"))) void w2s_call(void* fn, void* cam, float x, float y, float z, float* o) { V3 in={x,y,z}; V3 v = ((V3(*)(void*, V3, void*))fn)(cam, in, (void*)0); o[0]=v.x; o[1]=v.y; o[2]=v.z; }'
   ].join('\n');
 
   const CFG = { W: 2400, H: 1080, scanIntervalMs: 16, maxDist: 450, maxBoxes: 40, staleTicks: 180 };
@@ -371,32 +371,33 @@
 
       const items = [];
       let totalPlayers = 0, totalBots = 0;
+      let maxFail = 0;
 
       for (let i = 0; i < count; i++) {
         const pawn = pawns[i];
         if (!pawn) continue;
-        if (localPawn && pawn.equals(localPawn)) continue;
-        if (rdU8(pawn, OFF.pawnAlive) === 0) continue;
+        if (localPawn && pawn.equals(localPawn)) { if (maxFail < 1) maxFail = 1; continue; }
+        if (rdU8(pawn, OFF.pawnAlive) === 0) { if (maxFail < 2) maxFail = 2; continue; }
 
         const info = rdPtr(pawn, OFF.pawnInfo);
-        if (!info) continue;
-        if (localInfo && info.equals(localInfo)) continue;
+        if (!info) { if (maxFail < 3) maxFail = 3; continue; }
+        if (localInfo && info.equals(localInfo)) { if (maxFail < 4) maxFail = 4; continue; }
 
         const camp = rdS32(info, OFF.infoCamp);
-        if (!isFFA && localCamp !== -1 && camp !== null && camp === localCamp) continue;
+        if (!isFFA && localCamp !== -1 && camp !== null && camp === localCamp) { if (maxFail < 4) maxFail = 4; continue; }
 
         const hp = callF(R.infoHealth, info);
-        if (hp === null || hp <= 0.0) continue;
+        if (hp === null || hp <= 0.0) { if (maxFail < 5) maxFail = 5; continue; }
         const maxHp = rdS32(info, OFF.infoMaxHp) || 100;
 
         const rootPos = getPawnPosition(pawn);
-        if (!rootPos) continue;
+        if (!rootPos) { if (maxFail < 6) maxFail = 6; continue; }
 
         let dist = 0;
         if (localPos) {
           const dx = rootPos[0] - localPos[0], dy = rootPos[1] - localPos[1], dz = rootPos[2] - localPos[2];
           dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
-          if (dist < 0.5 || dist > CFG.maxDist) continue;
+          if (dist < 0.5 || dist > CFG.maxDist) { if (maxFail < 7) maxFail = 7; continue; }
         }
 
         let headPos = hasHeadFn ? callV3(R.pawnHeadPos, pawn) : null;
@@ -406,8 +407,8 @@
 
         const headWS = callW2S(camPtr, headPos);
         const rootWS = callW2S(camPtr, rootPos);
-        if (!headWS || !rootWS) continue;
-        if (headWS[2] <= 0.05 || rootWS[2] <= 0.05) continue;
+        if (!headWS || !rootWS) { if (maxFail < 8) maxFail = 8; continue; }
+        if (headWS[2] <= 0.05 || rootWS[2] <= 0.05) { if (maxFail < 9) maxFail = 9; continue; }
 
         const headX = headWS[0] * scaleX;
         const headY = CFG.H - (headWS[1] * scaleY);
@@ -440,7 +441,7 @@
         state.bridge.push(it.headX, it.headY, it.feetX, it.feetY, it.dist, it.hp, it.maxHp, it.camp, it.bot, state.bridge.nameBuf);
       }
       state.bridge.commit();
-      state.bridge.diag(state.ticks, count, camInfo.src, items.length);
+      state.bridge.diag(state.ticks, count, camInfo.src, items.length > 0 ? items.length : -maxFail);
     } catch (e) {
     } finally {
       state.inScan = false;

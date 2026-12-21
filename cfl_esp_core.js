@@ -1,7 +1,7 @@
 'use strict';
 
 /*
- * cfl_esp_core.js — CrossFire Legends 1.0.21.100 (com.vnggames.cfl.crossfirelegends), arm64, Frida.123
+ * cfl_esp_core.js — CrossFire Legends 1.0.21.100 (com.vnggames.cfl.crossfirelegends), arm64, Frida.
  * Online hot-reloadable (upload to https://owmkey.click/lib/cfl_esp_core.js — no APK reinstall needed!).
  *
  * Multi-source camera acquisition (reports cam=1..6 in LGL header diag):
@@ -16,7 +16,7 @@
 (function () {
   const MODULE_NAME = 'libil2cpp.so';
 
-  // Verified libil2cpp.so RVAs (dump_cfl_1.0.21.111.cs)
+  // Verified libil2cpp.so RVAs (dump_cfl_1.0.21.100.cs) by OffWork
   const R = {
     worldCam:      0x06842650, // WNEngine.PlayerCamera.get_WorldCamera() [static]
     worldCamFn:    0x06857B98, // WNEngine.PlayerCamera.GetWorldCamera() [static]

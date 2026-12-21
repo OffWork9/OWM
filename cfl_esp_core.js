@@ -16,7 +16,7 @@
 (function () {
   const MODULE_NAME = 'libil2cpp.so';
 
-  // Verified libil2cpp.so RVAs (dump_cfl_1.0.21.100.cs)
+  // Verified libil2cpp.so RVAs (dump_cfl_1.0.21.111.cs)
   const R = {
     worldCam:      0x06842650, // WNEngine.PlayerCamera.get_WorldCamera() [static]
     worldCamFn:    0x06857B98, // WNEngine.PlayerCamera.GetWorldCamera() [static]

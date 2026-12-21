@@ -1,7 +1,7 @@
 'use strict';
 
 /*
- * cfl_esp_core.js — CrossFire Legends 1.0.21.104 (com.vnggames.cfl.crossfirelegends), arm64, Frida.
+ * cfl_esp_core.js — CrossFire Legends 1.0.21.105 (com.vnggames.cfl.crossfirelegends), arm64, Frida.
  * Exact 1:1 port of OWMGLSurfaceView_CFL/jni/Features/DrawEsp.h + Hooks.h using verified RVAs & offsets
  * from dump_cfl_1.0.21.100.cs + libil2cpp.so disassembly:
  *
@@ -59,6 +59,7 @@
     pawnInfo:      0x418,
     infoNick:      0x70,
     infoCamp:      0x128,
+    infoHp:        0x144,  // PlayerInfo.m_Health (float, verified from 0x06871C7C: ldr s8, [x19, #0x144])
     infoMaxHp:     0x148
   };
 
@@ -171,6 +172,13 @@
 
   function rdS32(p, off) {
     try { return p.add(off).readS32(); } catch (e) { return null; }
+  }
+
+  function rdF32(p, off) {
+    try {
+      const v = p.add(off).readFloat();
+      return isFinite(v) ? v : null;
+    } catch (e) { return null; }
   }
 
   function readStr(sp) {
@@ -386,7 +394,7 @@
         const camp = rdS32(info, OFF.infoCamp);
         if (!isFFA && localCamp !== -1 && camp !== null && camp === localCamp) { if (maxFail < 4) maxFail = 4; continue; }
 
-        const hp = callF(R.infoHealth, info);
+        const hp = rdF32(info, OFF.infoHp);
         if (hp === null || hp <= 0.0) { if (maxFail < 5) maxFail = 5; continue; }
         const maxHp = rdS32(info, OFF.infoMaxHp) || 100;
 

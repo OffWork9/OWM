@@ -1,7 +1,7 @@
 'use strict';
 
 /*
- * cfl_esp_core.js — CrossFire Legends 1.0.21.109 (com.vnggames.cfl.crossfirelegends), arm64, Frida.
+ * cfl_esp_core.js — CrossFire Legends 1.0.21.110 (com.vnggames.cfl.crossfirelegends), arm64, Frida.
  * Exact 1:1 port of OWMGLSurfaceView_CFL/jni/Features/DrawEsp.h + Hooks.h using verified RVAs & offsets
  * from dump_cfl_1.0.21.100.cs + libil2cpp.so disassembly:
  *
@@ -67,15 +67,6 @@
     infoMaxHp:     0x148
   };
 
-  const C_SRC = [
-    'typedef struct { float x, y, z; } V3;',
-    '__attribute__((visibility("default"))) void* p_call(void* fn, void* a) { return ((void*(*)(void*))fn)(a); }',
-    '__attribute__((visibility("default"))) float f_call(void* fn, void* a) { return ((float(*)(void*))fn)(a); }',
-    '__attribute__((visibility("default"))) int i_call(void* fn, void* a) { return ((int(*)(void*))fn)(a); }',
-    '__attribute__((visibility("default"))) void tf_pos_int(void* fn, void* tf, float* o) { ((void(*)(void*, float*))fn)(tf, o); }',
-    '__attribute__((visibility("default"))) void w2s_int(void* fn, void* cam, float* in_v, float* out_v) { ((void(*)(void*, void*, float*, float*))fn)(cam, cam, in_v, out_v); }'
-  ].join('\n');
-
   const CFG = { W: 2400, H: 1080, scanIntervalMs: 16, maxDist: 450, maxBoxes: 40, staleTicks: 180 };
   const registry = new Map();
   const state = {
@@ -87,24 +78,18 @@
     pawnListOff: -1,
     playerCamObj: null,
     capturedCam: null,
-    fn: null,
+    nf: Object.create(null),
     buf: null,
     bridge: null,
     addrs: Object.create(null)
   };
 
   function initNative() {
-    if (state.fn) return true;
+    if (state.buf) return true;
     try {
-      const cm = new CModule(C_SRC);
       state.buf = Memory.alloc(64);
-      state.fn = {
-        p:      new NativeFunction(cm.p_call,     'pointer', ['pointer', 'pointer']),
-        f:      new NativeFunction(cm.f_call,     'float',   ['pointer', 'pointer']),
-        i:      new NativeFunction(cm.i_call,     'int',     ['pointer', 'pointer']),
-        tfPos:  new NativeFunction(cm.tf_pos_int, 'void',    ['pointer', 'pointer', 'pointer']),
-        w2sInt: new NativeFunction(cm.w2s_int,    'void',    ['pointer', 'pointer', 'pointer', 'pointer'])
-      };
+      state.nf.tfPos  = new NativeFunction(addr(R.tfPosInternal), 'void', ['pointer', 'pointer']);
+      state.nf.w2sInt = new NativeFunction(addr(R.camW2SInt),     'void', ['pointer', 'pointer', 'pointer', 'pointer']);
       return true;
     } catch (e) { return false; }
   }
@@ -124,23 +109,26 @@
     } catch (e) { return false; }
   }
 
-  function callP(rva, p) {
-    try {
-      const r = state.fn.p(addr(rva), p || ptr(0));
-      return (r && !r.isNull()) ? r : null;
-    } catch (e) { return null; }
+  function getNF(rva, retType) {
+    const k = retType + ':' + rva;
+    let f = state.nf[k];
+    if (!f) {
+      f = new NativeFunction(addr(rva), retType, ['pointer']);
+      state.nf[k] = f;
+    }
+    return f;
   }
 
-  function callF(rva, p) {
+  function callP(rva, p) {
     try {
-      const v = state.fn.f(addr(rva), p || ptr(0));
-      return isFinite(v) ? v : null;
+      const r = getNF(rva, 'pointer')(p || ptr(0));
+      return (r && !r.isNull()) ? r : null;
     } catch (e) { return null; }
   }
 
   function callI(rva, p) {
     try {
-      return state.fn.i(addr(rva), p || ptr(0));
+      return getNF(rva, 'int')(p || ptr(0));
     } catch (e) { return null; }
   }
 
@@ -148,7 +136,7 @@
   function callTfPos(tfPtr) {
     try {
       state.buf.writeFloat(0); state.buf.add(4).writeFloat(0); state.buf.add(8).writeFloat(0);
-      state.fn.tfPos(addr(R.tfPosInternal), tfPtr, state.buf);
+      state.nf.tfPos(tfPtr, state.buf);
       const x = state.buf.readFloat(), y = state.buf.add(4).readFloat(), z = state.buf.add(8).readFloat();
       if (!isFinite(x) || !isFinite(y) || !isFinite(z) || Math.abs(x) > 1e6 || Math.abs(y) > 1e6 || Math.abs(z) > 1e6) {
         lastTfErr = 63;
@@ -167,7 +155,7 @@
       const outBuf = state.buf.add(16);
       inBuf.writeFloat(pos[0]); inBuf.add(4).writeFloat(pos[1]); inBuf.add(8).writeFloat(pos[2]);
       outBuf.writeFloat(0); outBuf.add(4).writeFloat(0); outBuf.add(8).writeFloat(0);
-      state.fn.w2sInt(addr(R.camW2SInt), camPtr, inBuf, outBuf);
+      state.nf.w2sInt(camPtr, camPtr, inBuf, outBuf);
       const x = outBuf.readFloat(), y = outBuf.add(4).readFloat(), z = outBuf.add(8).readFloat();
       if (!isFinite(x) || !isFinite(y) || !isFinite(z)) return null;
       return [x, y, z];

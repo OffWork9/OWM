@@ -1,7 +1,7 @@
 'use strict';
 
 /*
- * cfl_esp_core.js — CrossFire Legends 1.0.21.113 (com.vnggames.cfl.crossfirelegends), arm64, Frida.
+ * cfl_esp_core.js — CrossFire Legends 1.0.21.114 (com.vnggames.cfl.crossfirelegends), arm64, Frida.
  * Exact 1:1 port of OWMGLSurfaceView_CFL/jni/Features/DrawEsp.h + Hooks.h using verified RVAs & offsets
  * from dump_cfl_1.0.21.100.cs + libil2cpp.so disassembly:
  *
@@ -27,13 +27,9 @@
 
   const R = {
     // PLAIN (always unencrypted)
-    getGame:       0x076ACE48, // WNEngine.GamePlay.get_Game()
-    getGameCallee: 0x05EB3B60, // XOR-74 callee of get_Game (checked before calling)
+    baseGameSlot:  0x0C5A3828, // static TypeInfo* slot from 0x05EB3B94 -> +0x0 -> +0xA0 -> +0x0 -> +0x30 -> +0x28 = BaseGame*
     getLocalPawn:  0x076AD384, // WNEngine.GamePlay.get_LocalPawn()
-    pawnTick:      0x0455A1BC, // WNEngine.Pawn.Tick() [PLAIN]
     headBoneTf:    0x0456CA44, // WNEngine.Pawn.get_HeadBoneTransform() [PLAIN]
-    infoHealth:    0x06871C34, // WNEngine.PlayerInfo.get_Health()
-    compTf:        0x092AF4A4, // UnityEngine.Component.get_transform()
     tfPosInternal: 0x08FA1EC0, // UnityEngine.Transform.INTERNAL_get_position(tf, out_v3*) [PLAIN, 2 ptrs, no HFA]
     worldCamFn:    0x06857B98, // WNEngine.PlayerCamera.GetWorldCamera()
     curCam:        0x06857450, // WNEngine.PlayerCamera.get_CurCamera()
@@ -44,9 +40,7 @@
     camMain:       0x092A48D0, // UnityEngine.Camera.get_main()
     camW2SInt:     0x092A4264, // UnityEngine.Camera.INTERNAL_CALL_WorldToScreenPoint(cam, cam, in_v3*, out_v3*) [4 ptrs, no HFA]
     screenW:       0x093F41E0, // UnityEngine.Screen.get_width()
-    screenH:       0x093F423C, // UnityEngine.Screen.get_height()
-    pawnPos:       0x04552FB8, // WNEngine.Pawn.get_Position()
-    pawnHeadPos:   0x04554328  // WNEngine.Pawn.get_PlayerHeadPosition()
+    screenH:       0x093F423C  // UnityEngine.Screen.get_height()
   };
 
   const OFF = {
@@ -312,6 +306,20 @@
     return null;
   }
 
+  function readBaseGame() {
+    const slot = rdPtr(state.base, R.baseGameSlot);
+    if (!slot) return null;
+    const klass = rdPtr(slot, 0x0);
+    if (!klass) return null;
+    const statics = rdPtr(klass, 0xA0);
+    if (!statics) return null;
+    const mgr = rdPtr(statics, 0x0);
+    if (!mgr) return null;
+    const obj2 = rdPtr(mgr, 0x30);
+    if (!obj2) return null;
+    return rdPtr(obj2, 0x28);
+  }
+
   function scanOnMainThread() {
     if (!state.ready || state.inScan) return;
     const now = Date.now();
@@ -325,29 +333,27 @@
       const oh = packed & 0xffff;
       if (ow >= 320 && oh >= 240) { CFG.W = ow; CFG.H = oh; }
 
-      // 1. Collect candidate pawns: fast path via BaseGame (only if callee decrypted), fallback to Pawn.Tick registry
-      const pawns = [];
-      let usedBaseGame = false;
-      if (isDecrypted(R.getGameCallee)) {
-        const baseGame = callP(R.getGame, null);
-        const foundList = baseGame ? findPlayerPawnList(baseGame) : null;
-        if (foundList) {
-          usedBaseGame = true;
-          for (let i = 0; i < foundList.count; i++) {
-            const p = rdPtr(foundList.itemsArr, OFF.arrData + i * 8);
-            if (p) pawns.push(p);
-          }
-        }
+      // 1. Direct memory read of BaseGame* (zero Pawn.Tick hook -> zero lag!)
+      const baseGame = readBaseGame();
+      if (!baseGame) {
+        state.bridge.begin(0, 0);
+        state.bridge.commit();
+        state.bridge.diag(state.ticks, -99, 0, 0);
+        return;
       }
-      if (!usedBaseGame) {
-        const curTick = state.ticks;
-        registry.forEach(function (entry, key) {
-          if (curTick - entry.seen > CFG.staleTicks || curTick < entry.seen) {
-            registry.delete(key);
-          } else {
-            pawns.push(entry.ptr);
-          }
-        });
+
+      const foundList = findPlayerPawnList(baseGame);
+      if (!foundList) {
+        state.bridge.begin(0, 0);
+        state.bridge.commit();
+        state.bridge.diag(state.ticks, -1, 0, 0);
+        return;
+      }
+
+      const pawns = [];
+      for (let i = 0; i < foundList.count; i++) {
+        const p = rdPtr(foundList.itemsArr, OFF.arrData + i * 8);
+        if (p) pawns.push(p);
       }
 
       const count = pawns.length;
@@ -523,24 +529,6 @@
         onLeave: function () {
           state.ticks = (state.ticks + 1) & 0x7fffffff;
           scanOnMainThread();
-        }
-      });
-    } catch (e) {}
-
-    // Ultra-lightweight PLAIN Pawn.Tick collector (sampled 1/8 frames, zero per-tick object churn)
-    try {
-      Interceptor.attach(addr(R.pawnTick), {
-        onEnter: function (args) {
-          if ((state.ticks & 7) !== 0) return;
-          const p = args[0];
-          if (!p || p.isNull()) return;
-          const k = p.toString();
-          const e = registry.get(k);
-          if (e) {
-            e.seen = state.ticks;
-          } else {
-            registry.set(k, { ptr: p, seen: state.ticks });
-          }
         }
       });
     } catch (e) {}

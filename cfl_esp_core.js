@@ -1,7 +1,7 @@
 'use strict';
 
 /*
- * cfl_esp_core.js — CrossFire Legends 1.0.21.101 (com.vnggames.cfl.crossfirelegends), arm64, Frida.
+ * cfl_esp_core.js — CrossFire Legends 1.0.21.102 (com.vnggames.cfl.crossfirelegends), arm64, Frida.
  * Exact 1:1 port of OWMGLSurfaceView_CFL/jni/Features/DrawEsp.h + Hooks.h using verified RVAs & offsets
  * from dump_cfl_1.0.21.100.cs + libil2cpp.so disassembly:
  *
@@ -76,6 +76,7 @@
     inScan: false,
     lastScanMs: 0,
     ticks: 0,
+    pawnListOff: -1,
     playerCamObj: null,
     capturedCam: null,
     fn: null,
@@ -233,6 +234,44 @@
     return true;
   }
 
+  function isValidPawnList(listObj) {
+    if (!listObj || listObj.isNull()) return null;
+    const count = rdS32(listObj, OFF.listSize);
+    if (count === null || count <= 0 || count > 64) return null;
+    const itemsArr = rdPtr(listObj, OFF.listItems);
+    if (!itemsArr) return null;
+    const maxLen = rdS32(itemsArr, OFF.arrMaxLen);
+    if (maxLen === null || maxLen < count || maxLen > 512) return null;
+    // Semantically validate at least one element is a real WNEngine.Pawn (has PlayerInfo @ +0x418 with valid m_MaxHealth @ +0x148)
+    for (let i = 0; i < Math.min(count, 4); i++) {
+      const p = rdPtr(itemsArr, OFF.arrData + i * 8);
+      if (!p) continue;
+      const info = rdPtr(p, OFF.pawnInfo);
+      if (!info) continue;
+      const maxHp = rdS32(info, OFF.infoMaxHp);
+      if (maxHp !== null && maxHp >= 50 && maxHp <= 50000) {
+        return { count: count, itemsArr: itemsArr };
+      }
+    }
+    return null;
+  }
+
+  function findPlayerPawnList(baseGame) {
+    if (state.pawnListOff >= 0) {
+      const res = isValidPawnList(rdPtr(baseGame, state.pawnListOff));
+      if (res) return res;
+      state.pawnListOff = -1;
+    }
+    for (let off = 0x20; off <= 0x1A0; off += 8) {
+      const res = isValidPawnList(rdPtr(baseGame, off));
+      if (res) {
+        state.pawnListOff = off;
+        return res;
+      }
+    }
+    return null;
+  }
+
   function scanOnMainThread() {
     if (!state.ready || state.inScan) return;
     const now = Date.now();
@@ -251,26 +290,20 @@
       if (!baseGame) {
         state.bridge.begin(0, 0);
         state.bridge.commit();
-        state.bridge.diag(state.ticks, 0, 0, 0);
+        state.bridge.diag(state.ticks, -99, 0, 0); // -99 = get_Game() null
         return;
       }
 
-      // 2. BaseGame.m_AllPlayerPawns (+0x70) -> List<Pawn*>*
-      const pawnList = rdPtr(baseGame, OFF.baseAllPawns);
-      if (!pawnList) {
+      // 2. Auto-locate & validate BaseGame.m_AllPlayerPawns (List<Pawn*>)
+      const foundList = findPlayerPawnList(baseGame);
+      if (!foundList) {
         state.bridge.begin(0, 0);
         state.bridge.commit();
-        state.bridge.diag(state.ticks, -1, 0, 0);
+        state.bridge.diag(state.ticks, -1, 0, 0); // -1 = baseGame OK, pawn list not found
         return;
       }
-      const count = rdS32(pawnList, OFF.listSize) || 0;
-      const itemsArr = rdPtr(pawnList, OFF.listItems);
-      if (count <= 0 || count > 128 || !itemsArr) {
-        state.bridge.begin(0, 0);
-        state.bridge.commit();
-        state.bridge.diag(state.ticks, count, 0, 0);
-        return;
-      }
+      const count = foundList.count;
+      const itemsArr = foundList.itemsArr;
 
       // 3. LocalPawn + LocalCamp + LocalPos
       const localPawn = callP(R.getLocalPawn, null);

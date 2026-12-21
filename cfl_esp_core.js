@@ -1,7 +1,7 @@
 'use strict';
 
 /*
- * cfl_esp_core.js — CrossFire Legends 1.0.21.105 (com.vnggames.cfl.crossfirelegends), arm64, Frida.
+ * cfl_esp_core.js — CrossFire Legends 1.0.21.106 (com.vnggames.cfl.crossfirelegends), arm64, Frida.
  * Exact 1:1 port of OWMGLSurfaceView_CFL/jni/Features/DrawEsp.h + Hooks.h using verified RVAs & offsets
  * from dump_cfl_1.0.21.100.cs + libil2cpp.so disassembly:
  *
@@ -31,6 +31,7 @@
     getGameCallee: 0x05EB3B60, // XOR-74 callee of get_Game (checked before calling)
     getLocalPawn:  0x076AD384, // WNEngine.GamePlay.get_LocalPawn()
     pawnTick:      0x0455A1BC, // WNEngine.Pawn.Tick() [PLAIN]
+    headBoneTf:    0x0456CA44, // WNEngine.Pawn.get_HeadBoneTransform() [PLAIN]
     infoHealth:    0x06871C34, // WNEngine.PlayerInfo.get_Health()
     compTf:        0x092AF4A4, // UnityEngine.Component.get_transform()
     tfPos:         0x08FA1E90, // UnityEngine.Transform.get_position()
@@ -44,6 +45,7 @@
     camW2S:        0x092A4224, // UnityEngine.Camera.WorldToScreenPoint(Vector3)
     screenW:       0x093F41E0, // UnityEngine.Screen.get_width()
     screenH:       0x093F423C, // UnityEngine.Screen.get_height()
+    pawnPos:       0x04552FB8, // WNEngine.Pawn.get_Position()
     pawnHeadPos:   0x04554328  // WNEngine.Pawn.get_PlayerHeadPosition()
   };
 
@@ -54,7 +56,8 @@
     listSize:      0x18,
     arrMaxLen:     0x18,
     arrData:       0x20,
-    pawnTf:        0x18,
+    pawnTf:        0x18,   // Actor.m_CachedTransform (verified from 0x08913BC8: ldr x20, [x19, #0x18])
+    pawnUpperTf:   0x190,  // Pawn.m_CachedUpperBodyTransform (verified from 0x045528F4: ldr x0, [x0, #0x190])
     pawnAlive:     0x3F8,
     pawnInfo:      0x418,
     infoNick:      0x70,
@@ -218,10 +221,26 @@
   }
 
   function getPawnPosition(pawn) {
-    let tf = callP(R.compTf, pawn);
-    if (!tf || !rdPtr(tf, OFF.cachedPtr)) tf = rdPtr(pawn, OFF.pawnTf);
-    if (!tf || !rdPtr(tf, OFF.cachedPtr)) return null;
-    return callV3(R.tfPos, tf);
+    let tf = rdPtr(pawn, OFF.pawnTf);
+    if (tf && rdPtr(tf, OFF.cachedPtr)) {
+      const p = callV3(R.tfPos, tf);
+      if (p) return p;
+    }
+    tf = rdPtr(pawn, OFF.pawnUpperTf);
+    if (tf && rdPtr(tf, OFF.cachedPtr)) {
+      const p = callV3(R.tfPos, tf);
+      if (p) return [p[0], p[1] - 1.0, p[2]];
+    }
+    tf = callP(R.headBoneTf, pawn);
+    if (tf && rdPtr(tf, OFF.cachedPtr)) {
+      const p = callV3(R.tfPos, tf);
+      if (p) return [p[0], p[1] - 1.5, p[2]];
+    }
+    if (isDecrypted(R.pawnPos)) {
+      const p = callV3(R.pawnPos, pawn);
+      if (p) return p;
+    }
+    return null;
   }
 
   function ensureBridge() {

@@ -2,56 +2,74 @@
 
 /*
  * cfl_esp_core.js — CrossFire Legends 1.0.21.100 (com.vnggames.cfl.crossfirelegends), arm64, Frida.
- * 100% PLAIN-ONLY + DIRECT MEMORY READS (ZERO XOR-0x74 encrypted function calls -> ZERO 10s stutter!).
+ * Exact 1:1 port of OWMGLSurfaceView_CFL/jni/Features/DrawEsp.h + Hooks.h using verified RVAs & offsets
+ * from dump_cfl_1.0.21.100.cs + libil2cpp.so disassembly:
  *
- * Verified from libil2cpp.so disassembly + dump_cfl_1.0.21.100.cs:
- *   PLAIN functions:
- *     - Component.get_transform        0x092AF4A4
- *     - Transform.get_position         0x08FA1E90
- *     - Camera.get_fieldOfView         0x092A0F60
- *     - Camera.set_fieldOfView         0x092A0FCC
- *     - PlayerCamera.GetWorldCamera    0x06857B98
- *     - PlayerCamera.get_CurCamera     0x06857450
- *     - PlayerCamera.LateUpdate        0x068596E0
- *     - WNEngine.Pawn.Tick             0x0455A1BC
- *   Direct Pawn field offsets (decoded from getter instructions):
- *     - pawn + 0x18   -> Transform* (m_CachedTransform)
- *     - pawn + 0x3F8  -> uint8 m_IsAlive (1 = alive, 0 = dead)
- *     - pawn + 0x418  -> PlayerInfo* -> +0x128 = int32 Camp (team)
- *   Native Unity 5.6 Camera:
- *     - cam + 0x10    -> m_CachedPtr -> auto-validated 4x4 WorldToClipMatrix
+ *   GamePlay.get_Game()               0x076ACE48 [PLAIN] -> BaseGame*
+ *   GamePlay.get_LocalPawn()          0x076AD384 [PLAIN] -> Pawn*
+ *   BaseGame + 0x70                   m_AllPlayerPawns   -> List<Pawn*>* (size@+0x18, items@+0x10 -> data@+0x20)
+ *   Pawn + 0x3F8                      m_IsAlive (u8)
+ *   Pawn + 0x418                      m_PlayerInfo (PlayerInfo*)
+ *   Pawn + 0x18 / Component.get_tf    Transform* -> Transform.get_position (0x08FA1E90 [PLAIN])
+ *   PlayerInfo + 0x70                 m_NickName (System.String*)
+ *   PlayerInfo + 0x128                m_Camp (int32)
+ *   PlayerInfo.get_Health()           0x06871C34 [PLAIN] -> float
+ *   PlayerInfo + 0x148                m_MaxHealth (int32)
+ *   PlayerInfo + 0x89..0x8D, 0x90     IsBot flags (exact OWMGLSurfaceView_CFL)
+ *   Camera.get_main()                 0x092A48D0 -> Camera.WorldToScreenPoint() 0x092A4224
+ *   Screen.get_width/height()         0x093F41E0 / 0x093F423C
+ *
+ * Driven by a SINGLE lightweight PLAIN hook (WNEngine.PlayerCamera.LateUpdate @ 0x068596E0) -> ZERO lag!
  */
 
 (function () {
   const MODULE_NAME = 'libil2cpp.so';
 
   const R = {
-    compTf:        0x092AF4A4, // PLAIN
-    tfPos:         0x08FA1E90, // PLAIN
-    camFov:        0x092A0F60, // PLAIN
-    camSetFov:     0x092A0FCC, // PLAIN
-    worldCamFn:    0x06857B98, // PLAIN
-    curCam:        0x06857450, // PLAIN
-    camLateUpdate: 0x068596E0, // PLAIN
-    pawnTick:      0x0455A1BC  // PLAIN
+    // PLAIN (always unencrypted)
+    getGame:       0x076ACE48, // WNEngine.GamePlay.get_Game()
+    getLocalPawn:  0x076AD384, // WNEngine.GamePlay.get_LocalPawn()
+    infoHealth:    0x06871C34, // WNEngine.PlayerInfo.get_Health()
+    compTf:        0x092AF4A4, // UnityEngine.Component.get_transform()
+    tfPos:         0x08FA1E90, // UnityEngine.Transform.get_position()
+    worldCamFn:    0x06857B98, // WNEngine.PlayerCamera.GetWorldCamera()
+    curCam:        0x06857450, // WNEngine.PlayerCamera.get_CurCamera()
+    camLateUpdate: 0x068596E0, // WNEngine.PlayerCamera.LateUpdate()
+    camSetFov:     0x092A0FCC, // UnityEngine.Camera.set_fieldOfView()
+
+    // Decrypted in RAM by libil2cpp.so runtime loader (checked dynamically before calling)
+    camMain:       0x092A48D0, // UnityEngine.Camera.get_main()
+    camW2S:        0x092A4224, // UnityEngine.Camera.WorldToScreenPoint(Vector3)
+    screenW:       0x093F41E0, // UnityEngine.Screen.get_width()
+    screenH:       0x093F423C, // UnityEngine.Screen.get_height()
+    pawnHeadPos:   0x04554328  // WNEngine.Pawn.get_PlayerHeadPosition()
   };
 
   const OFF = {
-    cachedPtr:   0x10,   // UnityEngine.Object.m_CachedPtr
-    pawnTf:      0x18,   // WNEngine.Pawn cached Transform*
-    pawnAlive:   0x3F8,  // WNEngine.Pawn m_IsAlive (u8)
-    pawnInfo:    0x418,  // WNEngine.Pawn PlayerInfo*
-    infoCamp:    0x128   // PlayerInfo Camp (s32)
+    cachedPtr:     0x10,
+    baseAllPawns:  0x70,   // BaseGame.m_AllPlayerPawns (verified from BaseGame.get_AllPawns @ 0x7D29E80)
+    listItems:     0x10,
+    listSize:      0x18,
+    arrMaxLen:     0x18,
+    arrData:       0x20,
+    pawnTf:        0x18,
+    pawnAlive:     0x3F8,
+    pawnInfo:      0x418,
+    infoNick:      0x70,
+    infoCamp:      0x128,
+    infoMaxHp:     0x148
   };
 
   const C_SRC = [
     'typedef struct { float x, y, z; } V3;',
     '__attribute__((visibility("default"))) void* p_call(void* fn, void* a) { return ((void*(*)(void*))fn)(a); }',
     '__attribute__((visibility("default"))) float f_call(void* fn, void* a) { return ((float(*)(void*))fn)(a); }',
-    '__attribute__((visibility("default"))) void v3_get(void* fn, void* a, float* o) { V3 v = ((V3(*)(void*))fn)(a); o[0]=v.x; o[1]=v.y; o[2]=v.z; }'
+    '__attribute__((visibility("default"))) int i_call(void* fn, void* a) { return ((int(*)(void*))fn)(a); }',
+    '__attribute__((visibility("default"))) void v3_get(void* fn, void* a, float* o) { V3 v = ((V3(*)(void*))fn)(a); o[0]=v.x; o[1]=v.y; o[2]=v.z; }',
+    '__attribute__((visibility("default"))) void w2s_call(void* fn, void* cam, float x, float y, float z, float* o) { V3 in={x,y,z}; V3 v = ((V3(*)(void*, V3))fn)(cam, in); o[0]=v.x; o[1]=v.y; o[2]=v.z; }'
   ].join('\n');
 
-  const CFG = { W: 2400, H: 1080, scanIntervalMs: 33, maxDist: 450, maxPawns: 96, ttlMs: 4000, maxBoxes: 32 };
+  const CFG = { W: 2400, H: 1080, scanIntervalMs: 16, maxDist: 450, maxBoxes: 40 };
   const state = {
     base: null,
     ready: false,
@@ -60,14 +78,10 @@
     ticks: 0,
     playerCamObj: null,
     capturedCam: null,
-    capturedCamAt: 0,
-    matOffset: 0,
     fn: null,
     buf: null,
-    matBuf: new Float32Array(16),
     bridge: null,
-    addrs: Object.create(null),
-    registry: new Map()
+    addrs: Object.create(null)
   };
 
   function initNative() {
@@ -76,9 +90,11 @@
       const cm = new CModule(C_SRC);
       state.buf = Memory.alloc(64);
       state.fn = {
-        p:  new NativeFunction(cm.p_call, 'pointer', ['pointer', 'pointer']),
-        f:  new NativeFunction(cm.f_call, 'float',   ['pointer', 'pointer']),
-        v3: new NativeFunction(cm.v3_get, 'void',    ['pointer', 'pointer', 'pointer'])
+        p:   new NativeFunction(cm.p_call,   'pointer', ['pointer', 'pointer']),
+        f:   new NativeFunction(cm.f_call,   'float',   ['pointer', 'pointer']),
+        i:   new NativeFunction(cm.i_call,   'int',     ['pointer', 'pointer']),
+        v3:  new NativeFunction(cm.v3_get,   'void',    ['pointer', 'pointer', 'pointer']),
+        w2s: new NativeFunction(cm.w2s_call, 'void',    ['pointer', 'pointer', 'float', 'float', 'float', 'pointer'])
       };
       return true;
     } catch (e) { return false; }
@@ -90,10 +106,32 @@
     return a;
   }
 
+  // Verify function is decrypted ARM64 in RAM before invoking (avoids SIGILL exceptions & GC lag)
+  function isDecrypted(rva) {
+    try {
+      const w = addr(rva).readU32();
+      const top = (w >>> 24) & 0xff;
+      return (w === 0xd65f03c0) || (top === 0xa9 || top === 0xd1 || top === 0xf9 || top === 0xb9 || top === 0x39 || top === 0xbd || top === 0x6d || top === 0xf8 || top === 0x17 || top === 0x14 || top === 0x90 || top === 0xb0 || top === 0xf0);
+    } catch (e) { return false; }
+  }
+
   function callP(rva, p) {
     try {
       const r = state.fn.p(addr(rva), p || ptr(0));
       return (r && !r.isNull()) ? r : null;
+    } catch (e) { return null; }
+  }
+
+  function callF(rva, p) {
+    try {
+      const v = state.fn.f(addr(rva), p || ptr(0));
+      return isFinite(v) ? v : null;
+    } catch (e) { return null; }
+  }
+
+  function callI(rva, p) {
+    try {
+      return state.fn.i(addr(rva), p || ptr(0));
     } catch (e) { return null; }
   }
 
@@ -107,6 +145,15 @@
     } catch (e) { return null; }
   }
 
+  function callW2S(camPtr, pos) {
+    try {
+      state.fn.w2s(addr(R.camW2S), camPtr, pos[0], pos[1], pos[2], state.buf);
+      const x = state.buf.readFloat(), y = state.buf.add(4).readFloat(), z = state.buf.add(8).readFloat();
+      if (!isFinite(x) || !isFinite(y) || !isFinite(z)) return null;
+      return [x, y, z];
+    } catch (e) { return null; }
+  }
+
   function rdPtr(p, off) {
     try {
       const q = p.add(off).readPointer();
@@ -115,83 +162,54 @@
   }
 
   function rdU8(p, off) {
-    try { return p.add(off).readU8(); } catch (e) { return -1; }
+    try { return p.add(off).readU8(); } catch (e) { return 0; }
   }
 
   function rdS32(p, off) {
     try { return p.add(off).readS32(); } catch (e) { return null; }
   }
 
-  function looksLikeViewProj(m) {
-    for (let i = 0; i < 16; i++) {
-      if (!isFinite(m[i]) || Math.abs(m[i]) > 1e5) return false;
-    }
-    // Unity column-major WorldToClipMatrix: w-row (m[3], m[7], m[11]) is unit-length camera forward
-    const wLenSq = m[3] * m[3] + m[7] * m[7] + m[11] * m[11];
-    if (wLenSq < 0.85 || wLenSq > 1.15) return false;
-    const xLenSq = m[0] * m[0] + m[4] * m[4] + m[8] * m[8];
-    const yLenSq = m[1] * m[1] + m[5] * m[5] + m[9] * m[9];
-    if (xLenSq < 0.05 || xLenSq > 100.0 || yLenSq < 0.05 || yLenSq > 100.0) return false;
-    return true;
-  }
-
-  function readMatAt(nativeCam, off) {
+  function readStr(sp) {
+    if (!sp || sp.isNull()) return '';
     try {
-      const p = nativeCam.add(off);
-      const m = state.matBuf;
-      for (let i = 0; i < 16; i++) m[i] = p.add(i * 4).readFloat();
-      return looksLikeViewProj(m) ? m : null;
-    } catch (e) { return null; }
+      const len = sp.add(0x10).readS32();
+      if (!(len > 0) || len > 32) return '';
+      const s = sp.add(0x14).readUtf16String(len);
+      return s ? s.replace(/[\u0000-\u001f]/g, '').trim().slice(0, 24) : '';
+    } catch (e) { return ''; }
   }
 
-  function readCameraMatrix(camPtr) {
-    const nativeCam = rdPtr(camPtr, OFF.cachedPtr);
-    if (!nativeCam) return null;
-
-    if (state.matOffset > 0) {
-      const m = readMatAt(nativeCam, state.matOffset);
-      if (m) return m;
-      state.matOffset = 0;
-    }
-
-    // Unity 5.6 / 2018 / 2019 ARM64 Camera::m_WorldToClipMatrix candidates
-    const cands = [0xBC, 0xDC, 0xCC, 0xEC, 0x100, 0x2E4, 0x30C];
-    for (let i = 0; i < cands.length; i++) {
-      const m = readMatAt(nativeCam, cands[i]);
-      if (m) { state.matOffset = cands[i]; return m; }
-    }
-    for (let off = 0x80; off <= 0x380; off += 4) {
-      const m = readMatAt(nativeCam, off);
-      if (m) { state.matOffset = off; return m; }
-    }
-    return null;
+  function isBotInfo(info) {
+    return (rdU8(info, 0x89) || rdU8(info, 0x8A) || rdU8(info, 0x8B) ||
+            rdU8(info, 0x8C) || rdU8(info, 0x8D) || rdU8(info, 0x90)) !== 0;
   }
 
-  function projectMatrix(m, pos, W, H) {
-    const x = pos[0], y = pos[1], z = pos[2];
-    const clipX = x * m[0] + y * m[4] + z * m[8]  + m[12];
-    const clipY = x * m[1] + y * m[5] + z * m[9]  + m[13];
-    const clipW = x * m[3] + y * m[7] + z * m[11] + m[15];
-    if (!isFinite(clipW) || clipW <= 0.1) return null;
-    const invW = 1.0 / clipW;
-    return [
-      (W * 0.5) * (1.0 + clipX * invW),
-      (H * 0.5) * (1.0 - clipY * invW),
-      clipW
-    ];
+  function isValidCam(c) {
+    return c && !c.isNull() && rdPtr(c, OFF.cachedPtr) !== null;
   }
 
   function getActiveCamera() {
+    if (isDecrypted(R.camMain)) {
+      const c = callP(R.camMain, null);
+      if (isValidCam(c)) return { ptr: c, src: 1 };
+    }
     if (state.playerCamObj) {
       const c = callP(R.curCam, state.playerCamObj);
-      if (c && rdPtr(c, OFF.cachedPtr)) return c;
+      if (isValidCam(c)) return { ptr: c, src: 2 };
     }
     const wc = callP(R.worldCamFn, null);
-    if (wc && rdPtr(wc, OFF.cachedPtr)) return wc;
-    if (state.capturedCam && (Date.now() - state.capturedCamAt < 10000) && rdPtr(state.capturedCam, OFF.cachedPtr)) {
-      return state.capturedCam;
+    if (isValidCam(wc)) return { ptr: wc, src: 3 };
+    if (state.capturedCam && isValidCam(state.capturedCam)) {
+      return { ptr: state.capturedCam, src: 4 };
     }
     return null;
+  }
+
+  function getPawnPosition(pawn) {
+    let tf = callP(R.compTf, pawn);
+    if (!tf || !rdPtr(tf, OFF.cachedPtr)) tf = rdPtr(pawn, OFF.pawnTf);
+    if (!tf || !rdPtr(tf, OFF.cachedPtr)) return null;
+    return callV3(R.tfPos, tf);
   }
 
   function ensureBridge() {
@@ -215,15 +233,6 @@
     return true;
   }
 
-  function getPawnPosition(pawn) {
-    let tf = rdPtr(pawn, OFF.pawnTf);
-    if (!tf || !rdPtr(tf, OFF.cachedPtr)) {
-      tf = callP(R.compTf, pawn);
-    }
-    if (!tf || !rdPtr(tf, OFF.cachedPtr)) return null;
-    return callV3(R.tfPos, tf);
-  }
-
   function scanOnMainThread() {
     if (!state.ready || state.inScan) return;
     const now = Date.now();
@@ -237,92 +246,150 @@
       const oh = packed & 0xffff;
       if (ow >= 320 && oh >= 240) { CFG.W = ow; CFG.H = oh; }
 
-      for (const [k, v] of state.registry) {
-        if (now - v.seen > CFG.ttlMs) state.registry.delete(k);
-      }
-
-      const camPtr = getActiveCamera();
-      if (!camPtr) {
+      // 1. GamePlay.get_Game() -> BaseGame*
+      const baseGame = callP(R.getGame, null);
+      if (!baseGame) {
         state.bridge.begin(0, 0);
         state.bridge.commit();
-        state.bridge.diag(state.ticks, state.registry.size, 0, 0);
+        state.bridge.diag(state.ticks, 0, 0, 0);
         return;
       }
 
-      const viewProj = readCameraMatrix(camPtr);
-      if (!viewProj) {
+      // 2. BaseGame.m_AllPlayerPawns (+0x70) -> List<Pawn*>*
+      const pawnList = rdPtr(baseGame, OFF.baseAllPawns);
+      if (!pawnList) {
         state.bridge.begin(0, 0);
         state.bridge.commit();
-        state.bridge.diag(state.ticks, state.registry.size, 99, 0); // 99 = cam found, matrix offset not matched
+        state.bridge.diag(state.ticks, -1, 0, 0);
+        return;
+      }
+      const count = rdS32(pawnList, OFF.listSize) || 0;
+      const itemsArr = rdPtr(pawnList, OFF.listItems);
+      if (count <= 0 || count > 128 || !itemsArr) {
+        state.bridge.begin(0, 0);
+        state.bridge.commit();
+        state.bridge.diag(state.ticks, count, 0, 0);
         return;
       }
 
-      // Camera world position (for distance + skipping local player < 1.5m)
-      const camTf = callP(R.compTf, camPtr);
-      const camPos = (camTf && rdPtr(camTf, OFF.cachedPtr)) ? callV3(R.tfPos, camTf) : null;
-
-      // Pass 1: infer local camp from pawn closest to camera (< 2.0m)
+      // 3. LocalPawn + LocalCamp + LocalPos
+      const localPawn = callP(R.getLocalPawn, null);
+      let localInfo = null;
       let localCamp = -1;
-      if (camPos) {
-        for (const e of state.registry.values()) {
-          const pos = getPawnPosition(e.p);
-          if (!pos) continue;
-          const dx = pos[0] - camPos[0], dy = pos[1] - camPos[1], dz = pos[2] - camPos[2];
-          if (dx * dx + dy * dy + dz * dz < 4.0) {
-            const info = rdPtr(e.p, OFF.pawnInfo);
-            if (info) {
-              const c = rdS32(info, OFF.infoCamp);
-              if (c !== null) localCamp = c;
-            }
-            break;
-          }
+      let localPos = null;
+      if (localPawn) {
+        localInfo = rdPtr(localPawn, OFF.pawnInfo);
+        if (localInfo) {
+          const c = rdS32(localInfo, OFF.infoCamp);
+          if (c !== null) localCamp = c;
+        }
+        localPos = getPawnPosition(localPawn);
+      }
+
+      // 4. Active Camera + W2S readiness
+      const camInfo = getActiveCamera();
+      const w2sOk = isDecrypted(R.camW2S);
+      if (!camInfo || !w2sOk) {
+        state.bridge.begin(0, 0);
+        state.bridge.commit();
+        state.bridge.diag(state.ticks, count, camInfo ? (w2sOk ? camInfo.src : -camInfo.src) : 0, 0);
+        return;
+      }
+      const camPtr = camInfo.ptr;
+
+      const gameW = (isDecrypted(R.screenW) ? callI(R.screenW, null) : 0) || CFG.W;
+      const gameH = (isDecrypted(R.screenH) ? callI(R.screenH, null) : 0) || CFG.H;
+      const scaleX = (gameW > 0) ? (CFG.W / gameW) : 1.0;
+      const scaleY = (gameH > 0) ? (CFG.H / gameH) : 1.0;
+      const hasHeadFn = isDecrypted(R.pawnHeadPos);
+
+      // Detect FFA mode (if < 2 distinct camps among alive pawns)
+      let campMask = 0, distinctCamps = 0;
+      for (let i = 0; i < count && distinctCamps < 2; i++) {
+        const pp = rdPtr(itemsArr, OFF.arrData + i * 8);
+        if (!pp || rdU8(pp, OFF.pawnAlive) === 0) continue;
+        const pi = rdPtr(pp, OFF.pawnInfo);
+        if (!pi) continue;
+        const c = rdS32(pi, OFF.infoCamp);
+        if (c !== null && c >= 0 && c < 32) {
+          const bit = 1 << c;
+          if ((campMask & bit) === 0) { campMask |= bit; distinctCamps++; }
         }
       }
+      const isFFA = distinctCamps < 2;
 
       const items = [];
-      for (const e of state.registry.values()) {
-        const p = e.p;
-        if (rdU8(p, OFF.pawnAlive) === 0) continue;
+      let totalPlayers = 0, totalBots = 0;
 
-        const info = rdPtr(p, OFF.pawnInfo);
-        const camp = info ? rdS32(info, OFF.infoCamp) : null;
-        if (localCamp !== -1 && camp !== null && camp === localCamp) continue;
+      for (let i = 0; i < count; i++) {
+        const pawn = rdPtr(itemsArr, OFF.arrData + i * 8);
+        if (!pawn) continue;
+        if (localPawn && pawn.equals(localPawn)) continue;
+        if (rdU8(pawn, OFF.pawnAlive) === 0) continue;
 
-        const feet = getPawnPosition(p);
-        if (!feet) continue;
-        if (feet[0] === 0 && feet[1] === 0 && feet[2] === 0) continue;
+        const info = rdPtr(pawn, OFF.pawnInfo);
+        if (!info) continue;
+        if (localInfo && info.equals(localInfo)) continue;
+
+        const camp = rdS32(info, OFF.infoCamp);
+        if (!isFFA && localCamp !== -1 && camp !== null && camp === localCamp) continue;
+
+        const hp = callF(R.infoHealth, info);
+        if (hp === null || hp <= 0.0) continue;
+        const maxHp = rdS32(info, OFF.infoMaxHp) || 100;
+
+        const rootPos = getPawnPosition(pawn);
+        if (!rootPos) continue;
 
         let dist = 0;
-        if (camPos) {
-          const dx = feet[0] - camPos[0], dy = feet[1] - camPos[1], dz = feet[2] - camPos[2];
+        if (localPos) {
+          const dx = rootPos[0] - localPos[0], dy = rootPos[1] - localPos[1], dz = rootPos[2] - localPos[2];
           dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
-          if (dist < 1.8 || dist > CFG.maxDist) continue;
+          if (dist < 0.5 || dist > CFG.maxDist) continue;
         }
 
-        const head = [feet[0], feet[1] + 1.65, feet[2]];
-        const feetS = projectMatrix(viewProj, feet, CFG.W, CFG.H);
-        const headS = projectMatrix(viewProj, head, CFG.W, CFG.H);
-        if (!feetS || !headS) continue;
+        let headPos = hasHeadFn ? callV3(R.pawnHeadPos, pawn) : null;
+        if (!headPos || Math.abs(headPos[1] - rootPos[1]) > 3.5) {
+          headPos = [rootPos[0], rootPos[1] + 1.65, rootPos[2]];
+        }
+
+        const headWS = callW2S(camPtr, headPos);
+        const rootWS = callW2S(camPtr, rootPos);
+        if (!headWS || !rootWS) continue;
+        if (headWS[2] <= 0.05 || rootWS[2] <= 0.05) continue;
+
+        const headX = headWS[0] * scaleX;
+        const headY = CFG.H - (headWS[1] * scaleY);
+        const rootX = rootWS[0] * scaleX;
+        const rootY = CFG.H - (rootWS[1] * scaleY);
+
+        const bot = isBotInfo(info);
+        if (bot) totalBots++; else totalPlayers++;
+        const nick = readStr(rdPtr(info, OFF.infoNick));
 
         items.push({
-          headX: headS[0], headY: headS[1],
-          feetX: feetS[0], feetY: feetS[1],
+          headX: headX, headY: headY,
+          feetX: rootX, feetY: rootY,
           dist: dist,
-          camp: (camp !== null ? camp : 0) >>> 0
+          hp: hp,
+          maxHp: (maxHp > 0) ? maxHp : 100.0,
+          camp: (camp !== null ? camp : 0) >>> 0,
+          bot: bot ? 1 : 0,
+          name: nick || (bot ? 'BOT' : 'Enemy')
         });
       }
 
       items.sort(function (a, b) { return a.dist - b.dist; });
       if (items.length > CFG.maxBoxes) items.length = CFG.maxBoxes;
 
-      state.bridge.begin(items.length, 0);
-      state.bridge.nameBuf.writeUtf8String('Enemy');
+      state.bridge.begin(totalPlayers, totalBots);
       for (let i = 0; i < items.length; i++) {
         const it = items[i];
-        state.bridge.push(it.headX, it.headY, it.feetX, it.feetY, it.dist, 100.0, 100.0, it.camp, 0, state.bridge.nameBuf);
+        state.bridge.nameBuf.writeUtf8String(it.name);
+        state.bridge.push(it.headX, it.headY, it.feetX, it.feetY, it.dist, it.hp, it.maxHp, it.camp, it.bot, state.bridge.nameBuf);
       }
       state.bridge.commit();
-      state.bridge.diag(state.ticks, state.registry.size, 1000 + state.matOffset, items.length);
+      state.bridge.diag(state.ticks, count, camInfo.src, items.length);
     } catch (e) {
     } finally {
       state.inScan = false;
@@ -330,39 +397,24 @@
   }
 
   function installHooks() {
-    // Only 3 lightweight PLAIN hooks -> zero 10-second GC lag!
+    // Single per-frame PLAIN hook on WNEngine.PlayerCamera.LateUpdate -> zero lag!
     try {
-      Interceptor.attach(addr(R.pawnTick), {
+      Interceptor.attach(addr(R.camLateUpdate), {
         onEnter: function (args) {
-          const p = args[0];
-          if (!p || p.isNull()) return;
-          const k = p.toString();
-          const now = Date.now();
-          const e = state.registry.get(k);
-          if (e) { e.seen = now; }
-          else if (state.registry.size < CFG.maxPawns) { state.registry.set(k, { p: p, seen: now }); }
+          if (args[0] && !args[0].isNull()) state.playerCamObj = args[0];
+        },
+        onLeave: function () {
           state.ticks = (state.ticks + 1) & 0x7fffffff;
           scanOnMainThread();
         }
       });
     } catch (e) {}
 
-    try {
-      Interceptor.attach(addr(R.camLateUpdate), {
-        onEnter: function (args) {
-          if (args[0] && !args[0].isNull()) state.playerCamObj = args[0];
-        },
-        onLeave: function () { scanOnMainThread(); }
-      });
-    } catch (e) {}
-
+    // Lightweight fallback capture when FOV changes
     try {
       Interceptor.attach(addr(R.camSetFov), {
         onEnter: function (args) {
-          if (!state.inScan && args[0] && !args[0].isNull() && rdPtr(args[0], OFF.cachedPtr)) {
-            state.capturedCam = args[0];
-            state.capturedCamAt = Date.now();
-          }
+          if (!state.inScan && isValidCam(args[0])) state.capturedCam = args[0];
         }
       });
     } catch (e) {}

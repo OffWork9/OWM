@@ -1,7 +1,7 @@
 'use strict';
 
 /*
- * cfl_esp_core.js — CrossFire Legends 1.0.21.112 (com.vnggames.cfl.crossfirelegends), arm64, Frida.
+ * cfl_esp_core.js — CrossFire Legends 1.0.21.113 (com.vnggames.cfl.crossfirelegends), arm64, Frida.
  * Exact 1:1 port of OWMGLSurfaceView_CFL/jni/Features/DrawEsp.h + Hooks.h using verified RVAs & offsets
  * from dump_cfl_1.0.21.100.cs + libil2cpp.so disassembly:
  *
@@ -67,27 +67,6 @@
     infoMaxHp:     0x148
   };
 
-  const TICK_C_SRC = [
-    '#include <gum/guminterceptor.h>',
-    '#define MAX_SLOTS 64',
-    'static void* g_ptrs[MAX_SLOTS];',
-    'static unsigned int g_seen[MAX_SLOTS];',
-    'static unsigned int g_tick = 0;',
-    '__attribute__((visibility("default"))) void set_tick(unsigned int t) { g_tick = t; }',
-    '__attribute__((visibility("default"))) void* get_ptrs(void) { return (void*)g_ptrs; }',
-    '__attribute__((visibility("default"))) void* get_seen(void) { return (void*)g_seen; }',
-    '__attribute__((visibility("default"))) void on_pawn_tick(GumInvocationContext* ic) {',
-    '  void* p = gum_invocation_context_get_nth_argument(ic, 0);',
-    '  if (!p) return;',
-    '  int empty = -1;',
-    '  for (int i = 0; i < MAX_SLOTS; i++) {',
-    '    if (g_ptrs[i] == p) { g_seen[i] = g_tick; return; }',
-    '    if (empty < 0 && (g_ptrs[i] == 0 || (g_tick - g_seen[i]) > 180)) empty = i;',
-    '  }',
-    '  if (empty >= 0) { g_ptrs[empty] = p; g_seen[empty] = g_tick; }',
-    '}'
-  ].join('\n');
-
   const CFG = { W: 2400, H: 1080, scanIntervalMs: 25, maxDist: 450, maxBoxes: 40, staleTicks: 180 };
   const registry = new Map();
   const nickCache = new Map();
@@ -101,10 +80,6 @@
     pawnListOff: -1,
     playerCamObj: null,
     capturedCam: null,
-    cm: null,
-    cmSetTick: null,
-    cmPtrs: null,
-    cmSeen: null,
     nf: Object.create(null),
     buf: null,
     bridge: null,
@@ -365,25 +340,14 @@
         }
       }
       if (!usedBaseGame) {
-        const curTick = state.ticks >>> 0;
-        if (state.cmPtrs && state.cmSeen) {
-          for (let i = 0; i < 64; i++) {
-            const p = state.cmPtrs.add(i * 8).readPointer();
-            if (!isValidPtr(p)) continue;
-            const s = state.cmSeen.add(i * 4).readU32();
-            if (((curTick - s) >>> 0) <= CFG.staleTicks) {
-              pawns.push(p);
-            }
+        const curTick = state.ticks;
+        registry.forEach(function (entry, key) {
+          if (curTick - entry.seen > CFG.staleTicks || curTick < entry.seen) {
+            registry.delete(key);
+          } else {
+            pawns.push(entry.ptr);
           }
-        } else {
-          registry.forEach(function (entry, key) {
-            if (curTick - entry.seen > CFG.staleTicks || curTick < entry.seen) {
-              registry.delete(key);
-            } else {
-              pawns.push(entry.ptr);
-            }
-          });
-        }
+        });
       }
 
       const count = pawns.length;
@@ -558,42 +522,28 @@
         },
         onLeave: function () {
           state.ticks = (state.ticks + 1) & 0x7fffffff;
-          if (state.cmSetTick) state.cmSetTick(state.ticks);
           scanOnMainThread();
         }
       });
     } catch (e) {}
 
-    // Native C Pawn.Tick collector (zero QuickJS calls/allocations per tick -> no GC lag)
-    let nativeTickOk = false;
+    // Ultra-lightweight PLAIN Pawn.Tick collector (sampled 1/8 frames, zero per-tick object churn)
     try {
-      const cm = new CModule(TICK_C_SRC);
-      state.cm = cm; // keep strong ref so QuickJS never GCs/unmaps it
-      state.cmSetTick = new NativeFunction(cm.set_tick, 'void', ['uint32']);
-      state.cmPtrs = new NativeFunction(cm.get_ptrs, 'pointer', [])();
-      state.cmSeen = new NativeFunction(cm.get_seen, 'pointer', [])();
-      Interceptor.attach(addr(R.pawnTick), { onEnter: cm.on_pawn_tick });
-      nativeTickOk = true;
-    } catch (e) {}
-
-    if (!nativeTickOk) {
-      try {
-        Interceptor.attach(addr(R.pawnTick), {
-          onEnter: function (args) {
-            if ((state.ticks & 7) !== 0) return;
-            const p = args[0];
-            if (!p || p.isNull()) return;
-            const k = p.toString();
-            const e = registry.get(k);
-            if (e) {
-              e.seen = state.ticks;
-            } else {
-              registry.set(k, { ptr: p, seen: state.ticks });
-            }
+      Interceptor.attach(addr(R.pawnTick), {
+        onEnter: function (args) {
+          if ((state.ticks & 7) !== 0) return;
+          const p = args[0];
+          if (!p || p.isNull()) return;
+          const k = p.toString();
+          const e = registry.get(k);
+          if (e) {
+            e.seen = state.ticks;
+          } else {
+            registry.set(k, { ptr: p, seen: state.ticks });
           }
-        });
-      } catch (e) {}
-    }
+        }
+      });
+    } catch (e) {}
 
     // Lightweight fallback capture when FOV changes
     try {

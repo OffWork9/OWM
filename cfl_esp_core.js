@@ -1,7 +1,7 @@
 'use strict';
 
 /*
- * cfl_esp_core.js — CrossFire Legends 1.0.21.113 (com.vnggames.cfl.crossfirelegends), arm64, Frida.
+ * cfl_esp_core.js — CrossFire Legends 1.0.21.114 (com.vnggames.cfl.crossfirelegends), arm64, Frida.
  * Exact 1:1 port of OWMGLSurfaceView_CFL/jni/Features/DrawEsp.h + Hooks.h using verified RVAs & offsets
  * from dump_cfl_1.0.21.100.cs + libil2cpp.so disassembly:
  *
@@ -35,6 +35,13 @@
     curCam:        0x06857450, // WNEngine.PlayerCamera.get_CurCamera()
     camLateUpdate: 0x068596E0, // WNEngine.PlayerCamera.LateUpdate()
     camSetFov:     0x092A0FCC, // UnityEngine.Camera.set_fieldOfView()
+
+    // AIM (verified from dump_cfl_1.0.21.100.cs, class WNEngine.Pawn line 1014505+ / UnityEngine.Component)
+    pawnSetAimRot: 0x04552F58, // Pawn.set_AimRotation(Quaternion)   [line 1015216] [ENCRYPTED on disk -> gate]
+    pawnGetAimRot: 0x04552F44, // Pawn.get_AimRotation()             [line 1015214] [ENCRYPTED on disk -> gate]
+    pawnGetIsFiring: 0x04553B78, // Pawn.get_IsFiring()              [line 1015380] [ENCRYPTED on disk -> gate]
+    pawnIsInZooming: 0x04593674, // Pawn.IsInZoomingState() argc=0   [line 1017256] [ENCRYPTED on disk -> gate]
+    compGetTransform: 0x092AF4A4, // UnityEngine.Component.get_transform() [line 132947+] [PLAIN]
 
     // Decrypted in RAM by libil2cpp.so runtime loader (checked dynamically before calling)
     camMain:       0x092A48D0, // UnityEngine.Camera.get_main()
@@ -77,7 +84,8 @@
     nf: Object.create(null),
     buf: null,
     bridge: null,
-    addrs: Object.create(null)
+    addrs: Object.create(null),
+    aimReady: false
   };
 
   function initNative() {
@@ -201,6 +209,16 @@
             rdU8(info, 0x8C) || rdU8(info, 0x8D) || rdU8(info, 0x90)) !== 0;
   }
 
+  // Camera world position via Component.get_transform (PLAIN) + Transform pos
+  function getCamWorldPos(camPtr) {
+    try {
+      if (!isDecrypted(R.compGetTransform)) return null;
+      const tf = callP(R.compGetTransform, camPtr);
+      if (tf && rdPtr(tf, OFF.cachedPtr)) return callTfPos(tf);
+      return null;
+    } catch (e) { return null; }
+  }
+
   function isValidCam(c) {
     return c && !c.isNull() && rdPtr(c, OFF.cachedPtr) !== null;
   }
@@ -263,6 +281,16 @@
       commit:  new NativeFunction(bCommit, 'void', []),
       wh:      new NativeFunction(bWH,     'uint32', []),
       diag:    bDiag ? new NativeFunction(bDiag, 'void', ['int', 'int', 'int', 'int']) : function () {},
+      // Optional extended bridge (present only in new libCFAdmin.so / liblglCFL.so builds).
+      // Older online libCFAdmin.so lacks these -> aim silently stays OFF, ESP unaffected.
+      aimFlags: cm.findExportByName('cfl_aim_get_flags') ? new NativeFunction(cm.findExportByName('cfl_aim_get_flags'), 'int', []) : null,
+      aimFov:   cm.findExportByName('cfl_aim_get_fov')   ? new NativeFunction(cm.findExportByName('cfl_aim_get_fov'), 'float', []) : null,
+      aimSmooth:cm.findExportByName('cfl_aim_get_smooth')? new NativeFunction(cm.findExportByName('cfl_aim_get_smooth'), 'float', []) : null,
+      aimBone:  cm.findExportByName('cfl_aim_get_bone')  ? new NativeFunction(cm.findExportByName('cfl_aim_get_bone'), 'int', []) : null,
+      aimMax:   cm.findExportByName('cfl_aim_get_maxdist') ? new NativeFunction(cm.findExportByName('cfl_aim_get_maxdist'), 'float', []) : null,
+      aimTgt:   cm.findExportByName('cfl_aim_set_target')? new NativeFunction(cm.findExportByName('cfl_aim_set_target'), 'void', ['float','float','int']) : null,
+      aimInit:  cm.findExportByName('cfl_aim_init')      ? new NativeFunction(cm.findExportByName('cfl_aim_init'), 'void', ['pointer','pointer']) : null,
+      aimExec:  cm.findExportByName('cfl_aim_exec')      ? new NativeFunction(cm.findExportByName('cfl_aim_exec'), 'int', ['pointer','float','float','float','float']) : null,
       nameBuf: Memory.alloc(64)
     };
     return true;
@@ -493,6 +521,7 @@
         items.push({
           headX: headX, headY: headY,
           feetX: rootX, feetY: rootY,
+          hx: headPos[0], hy: headPos[1], hz: headPos[2], // world head (aim vector source)
           dist: dist,
           hp: hp,
           maxHp: (maxHp > 0) ? maxHp : 100.0,
@@ -513,6 +542,61 @@
       }
       state.bridge.commit();
       state.bridge.diag(state.ticks, count, camInfo.src, items.length > 0 ? items.length : -maxFail);
+
+      // ---- SILENT AIM: FOV-limited nearest-to-crosshair target -> native quaternion push ----
+      const br = state.bridge;
+      if (br.aimExec && br.aimInit && br.aimFlags && localPawn) {
+        if (!state.aimReady && isDecrypted(R.pawnSetAimRot) && isDecrypted(R.pawnGetAimRot)) {
+          br.aimInit(addr(R.pawnSetAimRot), addr(R.pawnGetAimRot));
+          state.aimReady = true;
+        }
+        if (!state.aimReady) { if (br.aimTgt) br.aimTgt(0, 0, 0); return; }
+        const flags = br.aimFlags();
+        const aimOn = (flags & 1) !== 0;
+        const type = (flags >>> 2) & 0x7;
+        if (!aimOn || type === 0) { if (br.aimTgt) br.aimTgt(0, 0, 0); return; }
+        // Trigger gate: 1=always 2=while firing 3=while scoping
+        let gate = false;
+        if (type === 1) gate = true;
+        else if (type === 2 && isDecrypted(R.pawnGetIsFiring)) gate = callI(R.pawnGetIsFiring, localPawn) > 0;
+        else if (type === 3 && isDecrypted(R.pawnIsInZooming)) gate = callI(R.pawnIsInZooming, localPawn) > 0;
+        if (!gate) { if (br.aimTgt) br.aimTgt(0, 0, 0); return; }
+
+        const camPos = getCamWorldPos(camPtr);
+        if (!camPos) { if (br.aimTgt) br.aimTgt(0, 0, 0); return; }
+
+        const fov = br.aimFov ? br.aimFov() : 120.0;
+        const bone = br.aimBone ? br.aimBone() : 1;
+        const aMax = br.aimMax ? br.aimMax() : 200.0;
+        const smooth = br.aimSmooth ? br.aimSmooth() : 0.35;
+        const ignoreBot = (flags & 2) !== 0;
+        // bone y-offset from head world (reference UpdateAim2)
+        const boneDy = bone === 2 ? -0.12 : bone === 3 ? -0.27 : bone === 4 ? -0.32 : 0.0;
+
+        const cxScr = CFG.W * 0.5, cyScr = CFG.H * 0.5;
+        const fov2 = fov * fov;
+        let best = null, bestD2 = Infinity;
+        for (let i = 0; i < items.length; i++) {
+          const it = items[i];
+          if (ignoreBot && it.bot) continue;
+          if (it.dist > aMax) continue;
+          const ddx = it.headX - cxScr, ddy = it.headY - cyScr;
+          const d2 = ddx * ddx + ddy * ddy;
+          if (d2 <= fov2 && d2 < bestD2) { bestD2 = d2; best = it; }
+        }
+        if (!best) { if (br.aimTgt) br.aimTgt(0, 0, 0); return; }
+
+        let fx = best.hx - camPos[0];
+        let fy = (best.hy + boneDy) - camPos[1];
+        let fz = best.hz - camPos[2];
+        const fl = Math.sqrt(fx * fx + fy * fy + fz * fz);
+        if (!(fl > 1e-4)) { if (br.aimTgt) br.aimTgt(0, 0, 0); return; }
+        fx /= fl; fy /= fl; fz /= fl;
+        try {
+          const ok = br.aimExec(localPawn, fx, fy, fz, smooth);
+          if (br.aimTgt) br.aimTgt(best.headX, best.headY, ok ? 1 : 0);
+        } catch (e) { if (br.aimTgt) br.aimTgt(0, 0, 0); }
+      }
     } catch (e) {
     } finally {
       state.inScan = false;
